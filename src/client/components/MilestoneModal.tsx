@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { CalendarRange, Repeat } from "lucide-react";
 import { call, client, errorMessage , rpc} from "@/lib/api";
-import { useTeam } from "@/lib/session";
+import { useMe, useTeam } from "@/lib/session";
+import { readDraft, useDraft } from "@/lib/drafts";
 import { cn } from "@/lib/cn";
 import { Button, Field, FormError, Input, Textarea } from "./ui";
 import { Modal } from "./ui/Modal";
@@ -14,8 +15,29 @@ function localToday() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+interface MilestoneDraft {
+  type: "duration" | "daily";
+  name: string;
+  description: string;
+  startDate: string;
+  endDate: string;
+}
+
+function isDraft(v: unknown): v is MilestoneDraft {
+  const d = v as MilestoneDraft | null;
+  return (
+    !!d &&
+    (d.type === "duration" || d.type === "daily") &&
+    typeof d.name === "string" &&
+    typeof d.description === "string" &&
+    typeof d.startDate === "string" &&
+    typeof d.endDate === "string"
+  );
+}
+
 export function MilestoneModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { teamId } = useTeam();
+  const userId = useMe().data?.user?.id;
   const qc = useQueryClient();
   const nav = useNavigate();
   const toast = useToast();
@@ -24,6 +46,10 @@ export function MilestoneModal({ open, onClose }: { open: boolean; onClose: () =
   const [description, setDescription] = useState("");
   const [startDate, setStart] = useState(localToday());
   const [endDate, setEnd] = useState("");
+  const [restored, setRestored] = useState(false);
+  const [hydrated, setHydrated] = useState(false);
+
+  const draftKey = open && userId ? `${userId}:${teamId}:milestone-new` : null;
 
   const reset = () => {
     setName("");
@@ -31,7 +57,31 @@ export function MilestoneModal({ open, onClose }: { open: boolean; onClose: () =
     setStart(localToday());
     setEnd("");
     setType("duration");
+    setRestored(false);
   };
+
+  // Load any unsent draft each time the modal opens.
+  useEffect(() => {
+    if (!open) {
+      setHydrated(false);
+      return;
+    }
+    const saved = draftKey ? readDraft<unknown>(draftKey) : null;
+    if (isDraft(saved) && (saved.name.trim() || saved.description.trim() || saved.endDate)) {
+      setType(saved.type);
+      setName(saved.name);
+      setDescription(saved.description);
+      // A start date that has already passed is replaced with today; the server still enforces its own rules.
+      setStart(saved.startDate && saved.startDate >= localToday() ? saved.startDate : localToday());
+      setEnd(saved.endDate);
+      setRestored(true);
+    }
+    setHydrated(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  const hasContent = name.trim() !== "" || description.trim() !== "" || endDate !== "";
+  const discard = useDraft<MilestoneDraft>(hydrated ? draftKey : null, { type, name, description, startDate, endDate }, hasContent);
 
   const m = useMutation({
     mutationFn: () =>
@@ -45,6 +95,7 @@ export function MilestoneModal({ open, onClose }: { open: boolean; onClose: () =
         })),
       ),
     onSuccess: (r) => {
+      discard();
       toast("Milestone created.");
       qc.invalidateQueries({ queryKey: ["team", teamId] });
       reset();
@@ -81,6 +132,21 @@ export function MilestoneModal({ open, onClose }: { open: boolean; onClose: () =
         }}
       >
         <FormError message={m.error ? errorMessage(m.error) : null} />
+        {restored && (
+          <p className="flex items-center justify-between gap-3 rounded-md bg-brand-soft px-3 py-2 text-xs text-brand-ink">
+            <span>Restored your unsent draft.</span>
+            <button
+              type="button"
+              className="font-medium underline"
+              onClick={() => {
+                discard();
+                reset();
+              }}
+            >
+              Start over
+            </button>
+          </p>
+        )}
         <fieldset>
           <legend className="mb-1.5 text-[13px] font-medium">Type</legend>
           <div className="grid grid-cols-2 gap-2">
